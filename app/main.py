@@ -12,6 +12,7 @@ from db.init_db import init_db
 
 MIN_AMOUNT = Decimal("10")
 MAX_AMOUNT = Decimal("1000")
+VALID_STATUSES = {"PENDING", "PAID", "FAILED", "CANCELLED"}
 
 @asynccontextmanager
 async def lifespan(app):
@@ -94,3 +95,42 @@ def get_transfer(transfer_id: int, conn: sqlite3.Connection = Depends(get_db)):
     if row is None:
         raise HTTPException(status_code=404, detail=f"transfer {transfer_id} not found")
     return transfer_to_dict(row)
+
+
+@app.patch("/transfers/{transfer_id}/cancel")
+def cancel_transfer(transfer_id: int, conn: sqlite3.Connection = Depends(get_db)):
+    cursor = conn.execute(
+        "UPDATE transfers SET status = 'CANCELLED' WHERE id = ? AND status = 'PENDING'",
+        (transfer_id,),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"transfer {transfer_id} not found")
+    if cursor.rowcount == 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"transfer {transfer_id} is {row['status']} and cannot be cancelled",
+        )
+    return transfer_to_dict(row)
+
+@app.get("/customers/{customer_id}/transfers")
+def list_customer_transfers(customer_id: int, status: str | None = None, conn: sqlite3.Connection = Depends(get_db)):
+    customer = conn.execute("SELECT id FROM customers WHERE id = ?", (customer_id,)).fetchone()
+    if customer is None:
+        raise HTTPException(status_code=404, detail=f"customer {customer_id} not found")
+    query = "SELECT * FROM transfers WHERE customer_id = ?"
+    params = [customer_id]
+    if status is not None:
+        status = status.upper()
+        if status not in VALID_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of {', '.join(sorted(VALID_STATUSES))}",
+            )
+        query += " AND status = ?"
+        params.append(status)
+    query += " ORDER BY created_at DESC, id DESC"
+    rows = conn.execute(query, params).fetchall()
+    return [transfer_to_dict(row) for row in rows]
+
